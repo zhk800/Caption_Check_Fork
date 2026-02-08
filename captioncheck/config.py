@@ -15,6 +15,7 @@ class ExternalEditorConfig:
 @dataclass(frozen=True)
 class AppConfig:
     data_root: Path
+    translation_root: Path | None
     external_editor: ExternalEditorConfig
 
 
@@ -39,9 +40,17 @@ def load_config(config_path: Path | None = None) -> AppConfig:
         raw = {}
 
     data_root = Path(raw.get("data_root", "data"))
+    translation_root_raw = raw.get("translation_root", "translations")
+    translation_root = None
+    if translation_root_raw:
+        translation_root = Path(str(translation_root_raw))
     external_editor_raw = raw.get("external_editor", {}) or {}
     external_editor = ExternalEditorConfig(
         command=_coerce_str_list(external_editor_raw.get("command")),
     )
 
-    return AppConfig(data_root=data_root, external_editor=external_editor)
+    return AppConfig(
+        data_root=data_root,
+        translation_root=translation_root,
+        external_editor=external_editor,
+    )

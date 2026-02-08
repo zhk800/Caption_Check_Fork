@@ -1,5 +1,6 @@
 {
   "data_root": "data",
+  "translation_root": "translations",
   "external_editor": {
     "command": ["code"]
   }

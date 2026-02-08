@@ -23,6 +23,9 @@ sdist/
 var/
 wheels/
 share/python-wheels/
+data/*
+data_notmine/
+translations/
 *.egg-info/
 .installed.cfg
 *.egg
