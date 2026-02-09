@@ -32,26 +32,42 @@ uv sync
 
 `index`（或 `span_index`）与 `long_caption.json` 里的 `spans` 一一对应；也可以通过 `start_frame`/`end_frame` 来匹配。GUI 会在单句字幕显示区域同步展示中文翻译。
 
-## 运行
+## 运行流程
 
-```bash
-uv run python -m captioncheck
-```
+1. **打开 GUI & 首次预处理**
 
-首次启动会对数据集做一次增量预处理（每个 `sport/event` 目录生成 `preprocess_status.json`，并把 `spans[].start_frame/end_frame` 变为从 0 开始，同时在 `long_caption.json` 顶层加入 `reviewed` 字段）。
+	```bash
+	uv run python -m captioncheck
+	```
 
-## 使用 Gemini 批量翻译字幕
+	首次启动会遍历 `data/<sport>/<event>`：生成 `preprocess_status.json`，并把 `spans[].start_frame/end_frame` 统一为从 0 开始，同时为 `long_caption.json` 加入 `reviewed` 字段。之后即可在 GUI 中浏览、播放视频、实时查看/编辑字幕与翻译。
 
-提供脚本 `captioncheck/translete_withgemini.py`（拼写与需求保持一致），按 `long_caption.json` 的 `spans` 批量请求 Gemini 生成中文字幕，并写入 `translations/<sport>/<event>/translations.json`。
+2. **清理异常字幕 & 填补空白区间**
 
-```bash
-uv run python -m captioncheck.translete_withgemini \
-	--sport 3x3_Basketball \
-	--model gemini-2.5-flash
-```
+	```bash
+	uv run python -m captioncheck.cleanup_overlapping_spans \
+	  --sport "Athletics" \
+	  --event "Men's_10,000m"
+	```
 
-- `--sport`：仅处理指定项目（可选）。
-- `--model`：Gemini 模型名，默认 `gemini-2.5-flash`。
-- `--dry-run`：打印翻译结果而不落盘。
+	- 默认移除 `start_frame` 早于上一段 `end_frame` 的可疑字幕，`--overlap-threshold` 可设容差。
+	- 无论是否 `--dry-run`，都会列出删除后产生的空白区间；非 dry-run 会把空白帧段并入前一条字幕，并同步更新对应的 `translations.json`（若存在）。
 
-脚本需要提前配置好 Google Gemini API 访问凭据（遵循官方 SDK 的环境变量/凭证配置）。
+3. **（可选）批量生成中文翻译**
+
+	```bash
+	uv run python -m captioncheck.translete_withgemini \
+	  --sport 3x3_Basketball \
+	  --model gemini-2.5-flash
+	```
+
+	- `--sport`：仅处理指定项目；可多次运行，脚本会跳过已存在的 `translations.json`。
+	- `--model`：Gemini 模型名，默认 `gemini-2.5-flash`；`--dry-run` 仅打印、不写盘。
+	- 请先配置好 Google Gemini API 凭据。运行后会在 `translations/<sport>/<event>/translations.json` 中写入与字幕一一对应的中文翻译，GUI 将同步显示。
+
+
+4. **再次打开 GUI审核**
+
+	```bash
+	uv run python -m captioncheck
+	```
