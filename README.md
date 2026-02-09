@@ -50,7 +50,7 @@ uv sync
 	  --event "Men's_10,000m"
 	```
 
-	- 默认移除 `start_frame` 早于上一段 `end_frame` 的可疑字幕，`--overlap-threshold` 可设容差。
+	- 默认要求下一段的 `start_frame` 至少是上一段 `end_frame + 1`，否则视为重叠并删除；`--overlap-threshold` 可设容差。
 	- 无论是否 `--dry-run`，都会列出删除后产生的空白区间；非 dry-run 会把空白帧段并入前一条字幕，并同步更新对应的 `translations.json`（若存在）。
 
 3. **（可选）批量生成中文翻译**

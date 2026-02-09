@@ -13,7 +13,7 @@ from .json_io import read_json, write_json_atomic
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Detect spans in long_caption.json whose frame ranges overlap previous spans, "
+            "Detect spans in long_caption.json whose frame ranges overlap or touch previous spans, "
             "remove them, and keep translations in sync."
         )
     )
@@ -46,7 +46,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=0,
         help=(
             "How many frames of overlap to tolerate before removal (default: 0, meaning "
-            "any start_frame strictly less than the previous end_frame)."
+            "the next start_frame must be at least previous end_frame + 1)."
         ),
     )
     return parser.parse_args(argv)
@@ -301,7 +301,7 @@ def _remove_overlaps(spans: Iterable[dict[str, Any]], threshold: int) -> _CleanR
         if start is None or end is None:
             removed.append(_Removal(idx, start, end, "missing frame bounds"))
             continue
-        if prev_end is not None and start < prev_end - threshold:
+        if prev_end is not None and start <= prev_end - threshold:
             removed.append(_Removal(idx, start, end, f"overlap with previous end {prev_end}"))
             continue
         kept.append(dict(span))
