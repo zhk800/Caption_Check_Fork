@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,8 @@ class MainWindow(QMainWindow):
         self._active_span_row: int | None = None
         self._updating_span_table = False
         self._current_translations: dict[int, str] = {}
+        self._current_translation_raw: Any | None = None
+        self._current_translation_path: Path | None = None
         self._span_index_by_start: dict[int, int] = {}
 
         self.setWindowTitle("CaptionCheck")
@@ -142,7 +145,7 @@ class MainWindow(QMainWindow):
         self._span_table.setHorizontalHeaderLabels(["Start", "End", "Chunk", "Caption"])
         self._span_table.verticalHeader().setVisible(False)
         self._span_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._span_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._span_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._span_table.setWordWrap(True)
         self._span_table.setEditTriggers(
             QAbstractItemView.EditTrigger.DoubleClicked
@@ -242,6 +245,10 @@ class MainWindow(QMainWindow):
                         self._step_hold_right = True
                         self._maybe_start_step()
                     return True
+                if event.key() == Qt.Key.Key_M:
+                    if not event.isAutoRepeat():
+                        self._merge_selected_spans()
+                    return True
 
             if event.type() == QEvent.Type.KeyRelease:
                 if event.key() == Qt.Key.Key_Left:
@@ -263,8 +270,10 @@ class MainWindow(QMainWindow):
             return False
         if isinstance(focus_widget, (QLineEdit, QTextEdit, QPlainTextEdit)):
             return True
-        if focus_widget is self._span_table or self._span_table.isAncestorOf(focus_widget):
-            return True
+        if focus_widget is self._span_table:
+            return self._span_table.state() == QAbstractItemView.State.EditingState
+        if self._span_table.isAncestorOf(focus_widget):
+            return self._span_table.state() == QAbstractItemView.State.EditingState
         return False
 
     def _populate_tree(self) -> None:
@@ -340,6 +349,8 @@ class MainWindow(QMainWindow):
         self._current_spans = []
         self._active_span_row = None
         self._current_translations = {}
+        self._current_translation_raw = None
+        self._current_translation_path = None
 
         long_caption = read_json(item.long_caption_path)
         self._current_long_caption = long_caption
@@ -574,14 +585,19 @@ class MainWindow(QMainWindow):
 
     def _load_translations_for_item(self, item: DatasetItem) -> None:
         self._current_translations = {}
+        self._current_translation_raw = None
+        self._current_translation_path = None
         translation_file = self._translation_file_for_item(item)
         if translation_file is None or not translation_file.exists():
             return
+        self._current_translation_path = translation_file
         try:
             raw = read_json(translation_file)
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "Translation load failed", str(e))
+            self._current_translation_path = None
             return
+        self._current_translation_raw = raw
 
         entries: list[Any]
         if isinstance(raw, dict):
@@ -743,6 +759,55 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Write failed", str(e))
             return False
 
+    def _save_current_translations(self) -> bool:
+        if self._current_translation_path is None:
+            return True
+        spans = self._current_spans or []
+        entries: list[dict[str, Any]] = []
+        for idx, span in enumerate(spans):
+            start_val = span.get("start_frame", 0)
+            end_val = span.get("end_frame", start_val)
+            try:
+                start_int = int(start_val)
+            except (TypeError, ValueError):
+                start_int = 0
+            try:
+                end_int = int(end_val)
+            except (TypeError, ValueError):
+                end_int = start_int
+            entries.append(
+                {
+                    "index": idx,
+                    "start_frame": start_int,
+                    "end_frame": end_int,
+                    "caption_en": span.get("caption") or "",
+                    "caption_cn": self._current_translations.get(idx, ""),
+                }
+            )
+
+        raw = self._current_translation_raw
+        data_to_save: Any
+        if isinstance(raw, dict):
+            data_to_save = dict(raw)
+            if isinstance(raw.get("spans"), list):
+                data_to_save["spans"] = entries
+            elif isinstance(raw.get("translations"), list):
+                data_to_save["translations"] = entries
+            else:
+                data_to_save["spans"] = entries
+        elif isinstance(raw, list):
+            data_to_save = entries
+        else:
+            data_to_save = {"spans": entries}
+
+        try:
+            write_json_atomic(self._current_translation_path, data_to_save)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "Translation write failed", str(e))
+            return False
+        self._current_translation_raw = data_to_save
+        return True
+
     def _on_span_cell_double_clicked(self, row: int, column: int) -> None:
         if column == 3:
             return
@@ -754,6 +819,101 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             return
         self._jump_to_frame(start_frame)
+
+    def _merge_selected_spans(self) -> None:
+        if not self._current_spans or self._current_long_caption is None:
+            return
+        selection = self._span_table.selectionModel()
+        if selection is None:
+            return
+        selected_rows = sorted({index.row() for index in selection.selectedRows()})
+        if len(selected_rows) < 2:
+            return
+        spans = self._current_spans
+        if selected_rows[-1] >= len(spans):
+            return
+        expected_rows = list(range(selected_rows[0], selected_rows[0] + len(selected_rows)))
+        if selected_rows != expected_rows:
+            QMessageBox.warning(
+                self,
+                "Unable to merge",
+                "Please select contiguous spans before merging.",
+            )
+            return
+
+        target_row = selected_rows[0]
+        selected_spans = [spans[idx] for idx in selected_rows]
+        start_values: list[int] = []
+        end_values: list[int] = []
+        for span in selected_spans:
+            try:
+                start_values.append(int(span.get("start_frame", 0)))
+            except (TypeError, ValueError):
+                pass
+            try:
+                end_values.append(int(span.get("end_frame", 0)))
+            except (TypeError, ValueError):
+                pass
+        if not start_values:
+            start_values = [0]
+        if not end_values:
+            end_values = start_values
+
+        merged_caption_parts = [str(span.get("caption") or "").strip() for span in selected_spans]
+        merged_caption = "\n".join([part for part in merged_caption_parts if part])
+        merged_translation_parts = [self._current_translations.get(idx, "").strip() for idx in selected_rows]
+        merged_translation = "\n".join([part for part in merged_translation_parts if part])
+
+        new_span = dict(selected_spans[0])
+        new_span["start_frame"] = min(start_values)
+        new_span["end_frame"] = max(end_values)
+        new_span["caption"] = merged_caption or ""
+
+        previous_spans = deepcopy(spans)
+        previous_translations = dict(self._current_translations)
+
+        rows_to_remove = set(selected_rows)
+        new_spans: list[dict[str, Any]] = []
+        new_translations: dict[int, str] = {}
+        for idx, span in enumerate(spans):
+            if idx == target_row:
+                new_index = len(new_spans)
+                new_spans.append(new_span)
+                if merged_translation:
+                    new_translations[new_index] = merged_translation
+                continue
+            if idx in rows_to_remove:
+                continue
+            new_index = len(new_spans)
+            new_spans.append(span)
+            existing_translation = self._current_translations.get(idx)
+            if existing_translation:
+                new_translations[new_index] = existing_translation
+
+        self._current_spans = new_spans
+        self._current_long_caption["spans"] = new_spans
+        self._current_translations = new_translations
+        if not self._save_current_long_caption():
+            self._current_spans = previous_spans
+            self._current_long_caption["spans"] = previous_spans
+            self._current_translations = previous_translations
+            self._refresh_span_table()
+            self._update_subtitle_display(self._frame_slider.value())
+            return
+        if not self._save_current_translations():
+            self._current_spans = previous_spans
+            self._current_long_caption["spans"] = previous_spans
+            self._current_translations = previous_translations
+            self._save_current_long_caption()
+            self._refresh_span_table()
+            self._update_subtitle_display(self._frame_slider.value())
+            return
+
+        self._rebuild_span_index_lookup()
+        self._refresh_span_table()
+        self._highlight_span_row(target_row)
+        self._span_table.selectRow(target_row)
+        self._update_subtitle_display(self._frame_slider.value())
 
     def _open_current_json(self) -> None:
         if self._current_item is None:
